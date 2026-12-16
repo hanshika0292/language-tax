@@ -1,0 +1,12 @@
+application/
+logits/
+models/
+work/
+tools/
+data/
+logs/
+eq/
+*.log
+logs.*.txt
+.DS_Store
+__pycache__/
