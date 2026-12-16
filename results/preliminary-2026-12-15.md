@@ -68,7 +68,8 @@ budgets and several samples. Earlier work on this question: "Calibrating Beyond 
   sentences but only 66–75 Tamil or Kannada sentences on Llama. Languages are compared on different text.
   **Re-run on 16 Dec** on the same 150 sentences in every language: see `comparison.md` and
   `intel-equal-content/`. The fixed-token results are kept in `intel/`.
-- **Calibration test confounded** (section 3). Re-run with equal token budgets in progress.
+- **Calibration test confounded** (section 3). **Re-run on 16 Dec** with equal token budgets and two samples: see
+  `calibration.md`. Hindi calibration text gave 6–9% less drift in Hindi than English text, in all three models.
 - **Ratios without absolute values** (section 2).
 
 ## What this does and doesn't show

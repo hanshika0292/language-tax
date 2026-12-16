@@ -11,8 +11,7 @@ laptops.
 
 | | |
 |---|---|
-| Done | Token cost, text capacity and drift after compression, for three open models in seven languages |
-| In progress | Re-run of the calibration-language test with equal token budgets |
+| Done | Token cost, text capacity and drift after compression, for three open models in seven languages. A test of English against Hindi calibration text |
 | Not done | Tests on phones. Any judgement of answer quality. Review by native speakers |
 
 ## What is measured
@@ -91,6 +90,34 @@ Q3_K_M: [`results/comparison.md`](results/comparison.md).
 - The model that reads Indian scripts in the fewest tokens (Gemma) is the one that drifts most. The two that
   hold up per token need four to nine times as many tokens.
 
+### 4. Calibration text in the matching language helps a little
+
+Some quantization methods first run sample text through the model to see which weights matter most (in
+llama.cpp, the importance matrix). That sample is the calibration text. Each model was quantized to Q4_K_M with
+English calibration text and with Hindi calibration text: the same token budget for both (40 chunks of 512
+tokens), two separate samples of each, and scoring on the same 150 sentences as above.
+
+| Model | Drift in Hindi, Hindi text against English text | Drift in English, Hindi text against English text |
+|---|---|---|
+| Gemma 3 1B | 6.0% lower (± 2.8) | 2.7% higher (± 6.2) |
+| Llama 3.2 1B | 6.0% lower (± 2.2) | 4.6% higher (± 1.6) |
+| Qwen3 1.7B | 8.6% lower (± 2.7) | 6.3% higher (± 5.6) |
+
+The ± is one standard error of the paired difference across chunks. Full table and checks:
+[`results/calibration.md`](results/calibration.md).
+
+- Hindi calibration text gave less drift in Hindi in all three models, and in all twelve pairings of a Hindi
+  sample with an English sample. Each estimate is only about two to three standard errors from zero, so the
+  direction is fairly safe and the size is rough.
+- The cost to English looks somewhat smaller (3–6% more drift) and is clear only for Llama 3.2 1B.
+- Using calibration text at all matters far more than its language. Against no calibration, either text cut
+  drift in Hindi by 35–43% for Gemma and Qwen, and by 7–13% for Llama.
+- For Qwen3 1.7B, English calibration text helped English much more than Hindi (52% against 35% less drift).
+  Without calibration its Hindi drifted less than its English (0.85×). With English calibration text it drifted
+  more (1.14×), and with Hindi text about the same (0.98×).
+
+Only Hindi was tested, at one compression level.
+
 ## A correction
 
 The first pass (15 December) scored the same number of tokens in every language. Because Indian-language text
@@ -103,8 +130,8 @@ Both sets of numbers are kept: `results/intel/` (first pass), `results/intel-equ
 
 The same review found a second flaw. The first test of whether Hindi calibration text helps Hindi gave Hindi
 two to four times as many calibration tokens as English, so it changed two things at once. Those numbers are in
-`results/m5/` and should not be cited. The re-run with equal token budgets and two independent samples is in
-progress and will be added here.
+`results/m5/` and should not be cited. The re-run with equal token budgets and two independent samples is
+result 4 above. It points the same way as the flawed test and the effect is of similar size.
 
 ## Limits
 
@@ -114,6 +141,9 @@ progress and will be added here.
   here. The standard errors are computed over tokens and do not capture variation between passages.
 - `llama-perplexity` scores the second half of each 512-token chunk and drops a last partial chunk. The passage
   is the same in every language, but the scored tokens do not line up sentence for sentence.
+- The calibration test gives both languages the same number of tokens. Hindi needs more tokens per sentence, so
+  the Hindi samples hold fewer sentences than the English ones (for Qwen3 1.7B, under a quarter as many). It
+  cannot be equal in tokens and in sentences at once.
 - One kind of text (translated news and encyclopaedia sentences), three models of 1–2 billion parameters,
   laptops and not phones.
 - Ratios hide absolute size. Read them next to the absolute KL divergence in the result files.
@@ -128,6 +158,7 @@ bash scripts/intel_setup.sh       # builds llama.cpp, downloads the three models
 bash scripts/run_kl.sh            # first pass: equal token count per language (about 8 hours on two cores)
 bash scripts/intel_corrected.sh   # corrected pass: same sentences, then the calibration re-run (about 10 hours)
 python3 scripts/compare_passes.py # writes results/comparison.md
+python3 scripts/calibration_test.py # writes results/calibration.md
 ```
 
 `scripts/block_fit.sh` and `scripts/m5_prelim.sh` expect a llama.cpp install that includes `llama-tokenize`
@@ -139,7 +170,8 @@ and `llama-imatrix` (for example Homebrew's). Settings are in `scripts/config.sh
 |---|---|
 | `scripts/` | Everything needed to repeat the measurements |
 | `results/comparison.md` | First pass and corrected pass, side by side |
-| `results/intel-equal-content/` | Corrected pass: same 150 sentences in every language |
+| `results/intel-equal-content/` | Corrected pass: same 150 sentences in every language, 42 runs, plus the 24 calibration runs |
+| `results/calibration.md` | English against Hindi calibration text, with per-chunk values in `calibration_chunks.csv` |
 | `results/intel/` | First pass: equal token count per language, 63 runs |
 | `results/block-fit/` | Token count of every ten-sentence passage, and how many fit each limit |
 | `results/m5/` | Token counts, a replication on a second machine, and the confounded calibration test |
