@@ -94,8 +94,10 @@ Q3_K_M: [`results/comparison.md`](results/comparison.md).
 
 Some quantization methods first run sample text through the model to see which weights matter most (in
 llama.cpp, the importance matrix). That sample is the calibration text. Each model was quantized to Q4_K_M with
-English calibration text and with Hindi calibration text: the same token budget for both (40 chunks of 512
-tokens), two separate samples of each, and scoring on the same 150 sentences as above.
+English calibration text and with Hindi calibration text: configured at the same token budget for both
+(40 chunks of 512 tokens per sample), two separate samples of each, and scoring on the same 150 input
+sentences as above. The original calibration logs are not in the repository, so actual consumption cannot be
+checked from logs.
 
 | Model | Drift in Hindi, Hindi text against English text | Drift in English, Hindi text against English text |
 |---|---|---|
@@ -121,17 +123,52 @@ Only Hindi was tested, at one compression level.
 ## A correction
 
 The first pass (15 December) scored the same number of tokens in every language. Because Indian-language text
-needs more tokens, that covered about 630 English sentences but only about 70 Kannada ones on Llama 3.2 1B, so
-languages were compared on different text. An outside review caught this. The corrected pass scores the same
-150 sentences in every language, and every ratio came out 12–31% lower.
+needs more tokens, that covered about 630 English sentences but only about 70 Kannada ones on Llama 3.2 1B
+(the token totals imply 633 and 71 sentence equivalents per 16,384 input tokens), so
+languages were compared on different text. An AI-assisted review with a second AI tool caught this. The corrected pass selects the same
+150 input sentences in every language, and every ratio fell: 36 of 36 matched comparisons, by 11.6% to 31.0%
+(Q4_K_M and Q3_K_M; the 24 calibration rows are separate). Scoring still covers part of each 512-token chunk
+and drops the last partial chunk, so exact scored coverage is not sentence-for-sentence identical.
+
+Read the ratios next to the absolute numbers. In 22 of those 36 comparisons the absolute KL divergence in the
+Indian language actually rose, and the English baseline rose by 17.45% to 35.30%. For example, at Q4_K_M on
+Gemma 3 1B, Kannada KL went from 0.326436 to 0.329629 while English KL went from 0.072937 to 0.098686: the
+Kannada-to-English ratio fell from 4.48× to 3.34× even though Kannada drift increased slightly. A ratio can
+improve because the denominator got worse.
 
 Both sets of numbers are kept: `results/intel/` (first pass), `results/intel-equal-content/` (corrected), and
 [`results/comparison.md`](results/comparison.md) side by side.
 
 The same review found a second flaw. The first test of whether Hindi calibration text helps Hindi gave Hindi
-two to four times as many calibration tokens as English, so it changed two things at once. Those numbers are in
-`results/m5/` and should not be cited. The re-run with equal token budgets and two independent samples is
-result 4 above. It points the same way as the flawed test and the effect is of similar size.
+more calibration tokens than English: according to `results/preliminary-2026-12-15.md`, 71 against 54 for
+Gemma (1.31×), 134 against 53 for Llama (2.53×) and 238 against 53 for Qwen (4.49×). It changed two things at
+once. Those numbers are in `results/m5/` and should not be cited. The re-run was configured at an equal token
+budget (40 chunks × 512 tokens per sample, two disjoint samples per language); the original calibration logs are
+not in the repository, so actual consumption cannot be checked from logs. It found 6.0% to 8.6% less drift in
+Hindi after Hindi calibration text against English text in all three models, but the twelve sample pairings
+reuse the same samples. See result 4 above.
+
+## Two more issues found in a second review (24 December 2026)
+
+A second, AI-assisted review (ChatGPT) of this repository and of the proposal found two further defects in
+the analysis scripts. Both were confirmed and are now fixed, with tests in `tests/`:
+
+1. **Stale results.** `scripts/compare_passes.py` read the archived files `results/intel/summary.csv` and
+   `results/intel-equal-content/summary.csv`, while the rerun scripts write `results/summary.csv` and
+   `eq/results/summary.csv`. A fresh rerun could therefore regenerate the old comparison without any error.
+   The script now requires both input paths explicitly, fails on a missing file, missing column, duplicate row
+   or missing model/language/quantization row, and prints the selected paths, row counts and SHA-256 prefixes
+   above the table and to the terminal.
+2. **Silent truncation.** `scripts/calibration_test.py` paired the five calibration arms with `zip()` without
+   checking that they had the same number of chunks. A synthetic test with a two-chunk arm beside three-chunk
+   arms passed and reported three chunks. The script now requires chunk IDs to be unique and contiguous from
+   1, requires all five arms of each model and evaluation language to have the same chunk ID set, and stops
+   with an error (writing no output) if a log is missing or the IDs differ.
+
+Neither fix changes the published numbers: the fixed scripts reproduce `results/comparison.md` (table body)
+and `results/calibration.md` / `results/calibration_chunks.csv` byte for byte from the archived inputs and logs.
+The original verification script can be run from a checkout as
+`python3 verify_language_tax.py .`; the checks here are the project's own regression tests.
 
 ## Limits
 
@@ -157,8 +194,12 @@ install CMake yourself and edit the CMake step in `scripts/intel_setup.sh`.
 bash scripts/intel_setup.sh       # builds llama.cpp, downloads the three models and FLORES-200
 bash scripts/run_kl.sh            # first pass: equal token count per language (about 8 hours on two cores)
 bash scripts/intel_corrected.sh   # corrected pass: same sentences, then the calibration re-run (about 10 hours)
-python3 scripts/compare_passes.py # writes results/comparison.md
-python3 scripts/calibration_test.py # writes results/calibration.md
+# compare_passes.py takes explicit paths. Archived inputs (the published table):
+python3 scripts/compare_passes.py results/intel/summary.csv results/intel-equal-content/summary.csv
+# After a fresh rerun, the outputs are results/summary.csv and eq/results/summary.csv:
+python3 scripts/compare_passes.py results/summary.csv eq/results/summary.csv results/comparison-fresh.md
+python3 scripts/calibration_test.py   # writes results/calibration.md and results/calibration_chunks.csv
+python3 -m unittest discover -s tests -v  # checks the two analysis scripts
 ```
 
 `scripts/block_fit.sh` and `scripts/m5_prelim.sh` expect a llama.cpp install that includes `llama-tokenize`
@@ -203,8 +244,10 @@ compression levels compared on the same task, and a test anyone can re-run.
 ## How this was built
 
 The code was written with an AI coding assistant (Claude Code) at the maintainer's direction, and the analysis
-was then reviewed with a second AI tool, which found the two flaws described above. Every number in this
-README comes from the committed scripts and the CSV files in `results/`.
+was then reviewed with a second AI tool (ChatGPT), which found the two flaws described above. A further
+AI-assisted review on 24 December 2026 found the two script defects described under "Two more issues found
+in a second review". Every number in this README comes from the committed scripts and the CSV files in
+`results/`.
 
 ## Licence
 

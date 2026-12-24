@@ -5,7 +5,7 @@ scripts/intel_corrected.sh and writes results/calibration.md and results/calibra
 Design: for each model, four importance matrices are built with llama-imatrix, each from 40 chunks x 512
 tokens: English text (samples a and b) and Hindi text (samples a and b). The samples are disjoint halves of
 the FLORES sentences that are not used for evaluation. Each matrix gives one Q4_K_M file, and every file is
-scored against the full-precision model on the same 150 sentences in English and in Hindi.
+scored against the full-precision model on the same 150 input sentences in English and in Hindi.
 
 llama-perplexity prints a running mean after each chunk. Every chunk scores the same number of tokens, so the
 mean for chunk k alone is k*running[k] - (k-1)*running[k-1]. The printed values have five decimals, which
@@ -14,9 +14,14 @@ puts a rounding error of up to about 0.0004 on a single late chunk; the errors c
 The comparison is paired: both files are scored on the same tokens, so the difference is taken chunk by
 chunk and its standard error is computed across chunks. Standard library only.
 
+Validation: within each log the chunk IDs must be unique and contiguous from 1, and for each model and
+evaluation language all five calibration arms must have exactly the same chunk ID set. A missing log,
+a short arm or a mismatch stops the script with an error and writes no output. (An earlier version paired
+arms with zip() and silently accepted unequal chunk counts, reporting the longer arm's length.)
+
 Usage: calibration_test.py [LOG_DIR] [OUT_DIR]   (defaults: eq/logs and results/)
 """
-import csv, os, re, statistics, sys
+import csv, math, os, re, statistics, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOGS = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "eq", "logs")
@@ -27,28 +32,63 @@ TAGS = ["Q4_K_M", "Q4_K_M_iENa", "Q4_K_M_iENb", "Q4_K_M_iHIa", "Q4_K_M_iHIb"]
 ROW = re.compile(r"^\s*(\d+)\s+[-\d.]+\s+±\s+[-\d.]+\s+[-\d.]+\s+±\s+[-\d.]+\s+([-\d.]+)\s+±")
 
 
+class CheckError(Exception):
+    pass
+
+
 def chunks(model, lang, tag):
     """Mean KL divergence of each chunk on its own, from the running means in the log."""
     path = os.path.join(LOGS, f"kl.{model}.{lang}.{tag}.log")
     if not os.path.exists(path):
-        return None
-    running = [float(m.group(2)) for m in map(ROW.match, open(path, encoding="utf-8", errors="replace")) if m]
-    return [k * c - (k - 1) * (running[k - 2] if k > 1 else 0.0) for k, c in enumerate(running, 1)]
+        raise CheckError(f"missing log: {path}")
+    ids, running = [], []
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            m = ROW.match(line)
+            if m:
+                ids.append(int(m.group(1)))
+                running.append(float(m.group(2)))
+    if not running:
+        raise CheckError(f"no chunk rows found in {path}")
+    if len(set(ids)) != len(ids):
+        raise CheckError(f"duplicate chunk IDs in {path}: {ids}")
+    if ids != list(range(1, len(ids) + 1)):
+        raise CheckError(f"chunk IDs in {path} are not contiguous from 1: {ids}")
+    if len(running) < 2:
+        raise CheckError(f"need at least 2 chunks in {path}, found {len(running)}")
+    values = [k * c - (k - 1) * (running[k - 2] if k > 1 else 0.0) for k, c in enumerate(running, 1)]
+    if not all(math.isfinite(v) for v in values):
+        raise CheckError(f"non-finite chunk value in {path}")
+    return ids, values
 
 
 def mean(xs):
     return sum(xs) / len(xs)
 
 
-data, rows = {}, []
+problems, data, rows = [], {}, []
 for m, _ in MODELS:
     for l, _ in LANGS:
+        ids_by_tag, values_by_tag = {}, {}
         for t in TAGS:
-            c = chunks(m, l, t)
-            if c:
-                data[m, l, t] = c
+            try:
+                ids_by_tag[t], values_by_tag[t] = chunks(m, l, t)
+            except CheckError as e:
+                problems.append(str(e))
+        if len(ids_by_tag) == len(TAGS):
+            distinct = {tuple(v) for v in ids_by_tag.values()}
+            if len(distinct) != 1:
+                detail = ", ".join(f"{t}={ids_by_tag[t]}" for t in TAGS)
+                problems.append(f"chunk IDs differ between calibration arms for {m} {l}: {detail}")
+                continue
+        for t in TAGS:
+            if t in values_by_tag:
+                data[m, l, t] = values_by_tag[t]
                 rows += [{"model": m, "eval_lang": l, "quant": t, "chunk": i, "mean_kld": round(v, 5)}
-                         for i, v in enumerate(c, 1)]
+                         for i, v in enumerate(values_by_tag[t], 1)]
+
+if problems:
+    sys.exit("calibration_test.py: CHECK FAILED\n" + "\n".join(f"  - {p}" for p in problems))
 
 os.makedirs(OUT, exist_ok=True)
 with open(os.path.join(OUT, "calibration_chunks.csv"), "w", newline="") as f:
